@@ -143,7 +143,7 @@ export default function CeoOverviewPage() {
           tone="ok"
         />
         <Stat label="Support cases open" value={m.openCases} hint={`${m.unassignedCases} unassigned`} tone={m.unassignedCases > 0 ? 'warn' : 'neutral'} />
-        <Stat label="Prospects qualified" value={m.prospectsQualified} hint={`${m.prospectsNeedingContact} need a contact email · ${m.prospectsContacted} contacted`} tone="navy" />
+        <Stat label="Prospects qualified" value={m.prospectsQualified} hint={`${m.prospectsNeedingContact} need contact details · ${m.prospectsContacted} contacted`} tone="navy" />
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

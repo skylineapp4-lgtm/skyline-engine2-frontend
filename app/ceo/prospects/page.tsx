@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { toast } from 'sonner'
-import { Mail, Play, Search, Send, X } from 'lucide-react'
+import { Mail, MessageCircle, Pencil, Phone, Play, Search, Send, User, X } from 'lucide-react'
 import { api, errorMessage, useApi } from '@/lib/api'
 import {
   Badge,
@@ -24,7 +24,6 @@ import {
   Td,
   Textarea,
   Th,
-  statusTone,
 } from '@/components/ui-kit'
 
 const FILTERS = [
@@ -38,6 +37,41 @@ const FILTERS = [
   { key: 'duplicate', label: 'Duplicate' },
 ]
 
+const CONTACT_MISSING_LABELS: Record<string, string> = {
+  contactEmail: 'email',
+  contactPhone: 'phone',
+  contactName: 'contact name',
+  contactRole: 'role',
+}
+
+const EMPTY_CONTACT_FORM = { email: '', phone: '', contactName: '', contactRole: '', whatsapp: '', sourceNote: '' }
+
+type ContactForm = typeof EMPTY_CONTACT_FORM
+
+function missingContactFields(p: any): string[] {
+  const missing: string[] = []
+  if (!p.contactEmail) missing.push('contactEmail')
+  if (!p.contactPhone) missing.push('contactPhone')
+  if (!p.contactName) missing.push('contactName')
+  if (!p.contactRole) missing.push('contactRole')
+  return missing
+}
+
+function isContactReady(p: any): boolean {
+  return missingContactFields(p).length === 0
+}
+
+function sourceLabel(source: string): string {
+  if (!source) return ''
+  if (!/^https?:\/\//i.test(source)) return source
+  try {
+    const parsed = new URL(source)
+    return `${parsed.hostname}${parsed.pathname === '/' ? '' : parsed.pathname}`
+  } catch {
+    return source
+  }
+}
+
 export default function ProspectsPage() {
   const [status, setStatus] = useState('')
   const [search, setSearch] = useState('')
@@ -46,9 +80,8 @@ export default function ProspectsPage() {
   const { data, error, isLoading, mutate } = useApi<any>(query, {}, 15_000)
   const { data: settingsData, mutate: mutateSettings } = useApi<any>('/settings')
   const [contactFor, setContactFor] = useState<any | null>(null)
+  const [contactForm, setContactForm] = useState<ContactForm>(EMPTY_CONTACT_FORM)
   const [rejectFor, setRejectFor] = useState<any | null>(null)
-  const [email, setEmail] = useState('')
-  const [sourceNote, setSourceNote] = useState('')
   const [rejectReason, setRejectReason] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
 
@@ -62,6 +95,18 @@ export default function ProspectsPage() {
   const geoValue = geographies ?? (target.geographies ?? []).join(', ')
   const profileValue = profile ?? target.profile ?? ''
 
+  const openContact = (p: any) => {
+    setContactFor(p)
+    setContactForm({
+      email: p.contactEmail ?? '',
+      phone: p.contactPhone ?? '',
+      contactName: p.contactName ?? '',
+      contactRole: p.contactRole ?? '',
+      whatsapp: p.whatsappNumber ?? '',
+      sourceNote: '',
+    })
+  }
+
   const run = async (e: React.FormEvent) => {
     e.preventDefault()
     setBusy('run')
@@ -71,7 +116,7 @@ export default function ProspectsPage() {
         method: 'POST',
         body: { industries: split(indValue), geographies: split(geoValue), profile: profileValue, limit },
       })
-      toast.success('Prospecting run queued — the worker is searching public sources now')
+      toast.success('Prospecting run queued — the agent is searching and reading company websites now')
       await mutateSettings()
       setTimeout(() => mutate(), 5000)
       void result
@@ -99,13 +144,26 @@ export default function ProspectsPage() {
   const saveContact = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!contactFor) return
+    const body: Record<string, string> = {}
+    for (const key of ['email', 'phone', 'contactName', 'contactRole', 'whatsapp', 'sourceNote'] as const) {
+      const value = contactForm[key].trim()
+      if (value) body[key] = value
+    }
+    if (Object.keys(body).length === 0 || (Object.keys(body).length === 1 && body.sourceNote)) {
+      toast.error('Add at least one contact detail (email, phone, contact person, role or WhatsApp)')
+      return
+    }
     setBusy(contactFor.id)
     try {
-      await api(`/prospects/${contactFor.id}/contact`, { method: 'POST', body: { email, sourceNote } })
-      toast.success('Verified contact saved')
+      const result = await api(`/prospects/${contactFor.id}/contact`, { method: 'POST', body })
+      const saved = result?.prospect
+      if (saved?.qualificationStatus === 'ready_for_conversation') {
+        toast.success('Contact verified — this prospect is ready for outreach')
+      } else {
+        toast.success('Contact details saved')
+      }
       setContactFor(null)
-      setEmail('')
-      setSourceNote('')
+      setContactForm(EMPTY_CONTACT_FORM)
       mutate()
     } catch (err) {
       toast.error(errorMessage(err))
@@ -135,11 +193,15 @@ export default function ProspectsPage() {
     <div className="space-y-5">
       <PageHeader
         title="Prospects"
-        description="Companies discovered from public sources with evidence attached. Nothing is invented — missing fields stay honestly empty."
+        description="Companies discovered from public sources. The agent reads each company's own website for a named contact with role, a work email and a phone number — nothing is invented and missing fields stay honestly empty."
       />
 
       <Card>
-        <CardHeader eyebrow="Prospecting agent" title="Target market & run" description="The agent searches with SearXNG, reads pages and extracts only what the sources support." />
+        <CardHeader
+          eyebrow="Prospecting agent"
+          title="Target market & run"
+          description="The agent searches with SearXNG, then crawls each company's own contact, imprint and team pages. Outreach opens only when the website verifies a named contact, email and phone."
+        />
         <form onSubmit={run} className="grid gap-4 px-4 py-4 sm:px-5 lg:grid-cols-[1fr_1fr_1.4fr_auto] lg:items-end">
           <Field label="Industries" hint="Comma separated">
             <Input value={indValue} onChange={(e) => setIndustries(e.target.value)} placeholder="Robotics, Manufacturing" />
@@ -177,42 +239,96 @@ export default function ProspectsPage() {
           <>
             <Table>
               <thead>
-                <tr><Th>Company</Th><Th>Industry / location</Th><Th>Status</Th><Th>Contact</Th><Th>Score</Th><Th /></tr>
+                <tr><Th>Company</Th><Th>Industry / location</Th><Th>Status</Th><Th>Verified contact</Th><Th>Score</Th><Th /></tr>
               </thead>
               <tbody>
-                {data.items.map((p: any) => (
-                  <tr key={p.id} className="align-top hover:bg-muted/30">
-                    <Td>
-                      <a href={p.website} target="_blank" rel="noreferrer" className="text-[13.5px] font-medium text-brand hover:underline">{p.companyName}</a>
-                      <p className="font-mono text-[11.5px] text-muted-foreground">{p.domain}</p>
-                      {p.description ? <p className="mt-1 max-w-[300px] text-[12px] leading-4 text-muted-foreground line-clamp-2">{p.description}</p> : null}
-                    </Td>
-                    <Td className="text-[12.5px] text-muted-foreground">{p.industry ?? '—'}<br />{[p.city, p.country].filter(Boolean).join(', ') || '—'}</Td>
-                    <Td><StatusPill status={p.qualificationStatus} />{p.rejectionReason ? <p className="mt-1 text-[11px] text-muted-foreground">{p.rejectionReason}</p> : null}</Td>
-                    <Td>
-                      {p.contactEmail ? (
-                        <span className="font-mono text-[11.5px]">{p.contactEmail}</span>
-                      ) : (
-                        <Badge tone="warn">no verified email</Badge>
-                      )}
-                      {p.contactEmailSource ? <p className="mt-1 text-[10.5px] text-muted-foreground">{p.contactEmailSource}</p> : null}
-                    </Td>
-                    <Td className="font-mono text-[12px]">{p.qualificationScore}</Td>
-                    <Td>
-                      <div className="flex flex-wrap justify-end gap-1.5">
-                        {['qualified', 'ready_for_conversation'].includes(p.qualificationStatus) ? (
-                          <>
-                            {!p.contactEmail ? <Btn size="xs" variant="outline" onClick={() => { setContactFor(p); setEmail(''); setSourceNote('') }}><Mail className="size-3" /> Add contact</Btn> : null}
-                            {p.contactEmail ? (
-                              <Btn size="xs" onClick={() => outreach(p)} loading={busy === p.id}><Send className="size-3" /> Outreach</Btn>
-                            ) : null}
-                            <Btn size="xs" variant="ghost" onClick={() => { setRejectFor(p); setRejectReason('') }}><X className="size-3" /> Reject</Btn>
-                          </>
-                        ) : null}
-                      </div>
-                    </Td>
-                  </tr>
-                ))}
+                {data.items.map((p: any) => {
+                  const missing = missingContactFields(p)
+                  const ready = missing.length === 0
+                  const editable = ['qualified', 'ready_for_conversation'].includes(p.qualificationStatus)
+                  const showMissing = editable && !ready
+                  return (
+                    <tr key={p.id} className="align-top hover:bg-muted/30">
+                      <Td>
+                        <a href={p.website} target="_blank" rel="noreferrer" className="text-[13.5px] font-medium text-brand hover:underline">{p.companyName}</a>
+                        <p className="font-mono text-[11.5px] text-muted-foreground">{p.domain}</p>
+                        {p.description ? <p className="mt-1 max-w-[300px] text-[12px] leading-4 text-muted-foreground line-clamp-2">{p.description}</p> : null}
+                      </Td>
+                      <Td className="text-[12.5px] text-muted-foreground">{p.industry ?? '—'}<br />{[p.city, p.country].filter(Boolean).join(', ') || '—'}</Td>
+                      <Td><StatusPill status={p.qualificationStatus} />{p.rejectionReason ? <p className="mt-1 text-[11px] text-muted-foreground">{p.rejectionReason}</p> : null}</Td>
+                      <Td>
+                        <div className="space-y-1.5">
+                          {p.contactName || p.contactRole ? (
+                            <p className="flex items-start gap-1.5 text-[12.5px] font-medium text-foreground">
+                              <User className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
+                              <span>
+                                {p.contactName || '—'}
+                                {p.contactRole ? <span className="font-normal text-muted-foreground"> · {p.contactRole}</span> : null}
+                              </span>
+                            </p>
+                          ) : (
+                            <Badge tone="warn">no named contact</Badge>
+                          )}
+                          {p.contactEmail ? (
+                            <p className="flex items-center gap-1.5 font-mono text-[11.5px] text-foreground">
+                              <Mail className="size-3 shrink-0 text-muted-foreground" />
+                              <span className="break-all">{p.contactEmail}</span>
+                              {p.contactEmailKind === 'freemail' ? <span className="font-sans text-[10.5px] text-muted-foreground">free-mail</span> : null}
+                            </p>
+                          ) : (
+                            <Badge tone="warn">no verified email</Badge>
+                          )}
+                          {p.contactPhone ? (
+                            <p className="flex items-center gap-1.5 font-mono text-[11.5px] text-foreground">
+                              <Phone className="size-3 shrink-0 text-muted-foreground" />
+                              <span>{p.contactPhone}</span>
+                              {p.contactPhoneType && p.contactPhoneType !== 'unknown' ? (
+                                <span className="font-sans text-[10.5px] text-muted-foreground">{p.contactPhoneType}</span>
+                              ) : null}
+                            </p>
+                          ) : (
+                            <Badge tone="warn">no phone</Badge>
+                          )}
+                          {p.whatsappNumber ? (
+                            <p className="flex items-center gap-1.5 font-mono text-[11.5px] text-muted-foreground">
+                              <MessageCircle className="size-3 shrink-0" />
+                              <span>{p.whatsappNumber}</span>
+                              <span className="font-sans text-[10.5px]">WhatsApp</span>
+                            </p>
+                          ) : null}
+                          {p.contactEmailSource || p.contactPhoneSource ? (
+                            <p className="max-w-[260px] truncate text-[10.5px] text-muted-foreground" title={p.contactEmailSource || p.contactPhoneSource}>
+                              Source: {sourceLabel(p.contactEmailSource || p.contactPhoneSource)}
+                            </p>
+                          ) : null}
+                          {showMissing ? (
+                            <p className="text-[10.5px] text-muted-foreground">
+                              Missing: {missing.map((field) => CONTACT_MISSING_LABELS[field]).join(' · ')}
+                            </p>
+                          ) : null}
+                        </div>
+                      </Td>
+                      <Td className="font-mono text-[12px]">{p.qualificationScore}</Td>
+                      <Td>
+                        <div className="flex flex-wrap justify-end gap-1.5">
+                          {editable ? (
+                            <>
+                              {!ready ? (
+                                <Btn size="xs" variant="outline" onClick={() => openContact(p)}><Mail className="size-3" /> Contact details</Btn>
+                              ) : (
+                                <>
+                                  <Btn size="xs" onClick={() => outreach(p)} loading={busy === p.id}><Send className="size-3" /> Outreach</Btn>
+                                  <Btn size="xs" variant="outline" onClick={() => openContact(p)}><Pencil className="size-3" /> Edit</Btn>
+                                </>
+                              )}
+                              <Btn size="xs" variant="ghost" onClick={() => { setRejectFor(p); setRejectReason('') }}><X className="size-3" /> Reject</Btn>
+                            </>
+                          ) : null}
+                        </div>
+                      </Td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </Table>
             <div className="flex items-center justify-between px-4 py-2.5 text-[12px] text-muted-foreground">
@@ -227,19 +343,35 @@ export default function ProspectsPage() {
       </Card>
 
       <Notice tone="neutral">
-        Outreach respects the suppression list, the daily limit and your allowlist in test mode. The sample offer is 10 companies, once per customer.
+        Outreach requires a named contact with role, a verified work email and a phone number, all found on the company&apos;s own website. WhatsApp / mobile is stored when listed. Outreach respects the suppression list, the daily limit and your allowlist in test mode. The sample offer is 10 companies, once per customer.
       </Notice>
 
-      <Modal open={!!contactFor} onClose={() => setContactFor(null)} title={`Add verified contact — ${contactFor?.companyName ?? ''}`}>
+      <Modal open={!!contactFor} onClose={() => setContactFor(null)} title={`Contact details — ${contactFor?.companyName ?? ''}`}>
         <form onSubmit={saveContact} className="space-y-4">
-          <Notice tone="warn">Only add an address you have verified from a public source. The agent never guesses emails.</Notice>
-          <Field label="Contact email" required>
-            <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="contact@company.com" required className="font-mono" />
-          </Field>
+          <Notice tone="warn">
+            Only add details you verified on the company&apos;s own website. Outreach needs a named contact with role, a work email and a phone number; the agent never guesses them.
+          </Notice>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Contact person">
+              <Input value={contactForm.contactName} onChange={(e) => setContactForm((f) => ({ ...f, contactName: e.target.value }))} placeholder="Maria Keller" />
+            </Field>
+            <Field label="Role">
+              <Input value={contactForm.contactRole} onChange={(e) => setContactForm((f) => ({ ...f, contactRole: e.target.value }))} placeholder="Geschäftsführerin" />
+            </Field>
+            <Field label="Work email">
+              <Input type="email" value={contactForm.email} onChange={(e) => setContactForm((f) => ({ ...f, email: e.target.value }))} placeholder="contact@company.com" className="font-mono" />
+            </Field>
+            <Field label="Phone" hint="International format preferred">
+              <Input type="tel" value={contactForm.phone} onChange={(e) => setContactForm((f) => ({ ...f, phone: e.target.value }))} placeholder="+49 30 1234567" className="font-mono" />
+            </Field>
+            <Field label="WhatsApp" hint="Optional — only if listed">
+              <Input type="tel" value={contactForm.whatsapp} onChange={(e) => setContactForm((f) => ({ ...f, whatsapp: e.target.value }))} placeholder="+49 170 1234567" className="font-mono" />
+            </Field>
+          </div>
           <Field label="Where you found it">
-            <Textarea value={sourceNote} onChange={(e) => setSourceNote(e.target.value)} rows={2} placeholder="e.g. Public contact page, 26 Dec" />
+            <Textarea value={contactForm.sourceNote} onChange={(e) => setContactForm((f) => ({ ...f, sourceNote: e.target.value }))} rows={2} placeholder="e.g. Impressum page, checked 1 Jan" />
           </Field>
-          <Btn type="submit" loading={busy === contactFor?.id}>Save contact</Btn>
+          <Btn type="submit" loading={busy === contactFor?.id}>Save contact details</Btn>
         </form>
       </Modal>
 
